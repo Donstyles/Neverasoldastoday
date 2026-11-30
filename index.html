@@ -1,0 +1,516 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>The Hanging Spire</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IM+Fell+English:ital@0;1&family=IM+Fell+English+SC&display=swap">
+<style>
+/* Layout: one full-screen view of the shaft; text sits on it as engraved plates, bottom-left and centre. */
+:root{
+  color-scheme: dark;
+  --void:#050406; --plate:rgba(8,6,10,.72); --bone:#d9cfb8; --dim:#8d8371;
+  --ember:#ff9a3d; --wyrd:#5fe3d0; --blood:#b3261e; --rule:#4a4034;
+  --display:"IM Fell English SC","Palatino Linotype","Book Antiqua",Georgia,serif;
+  --body:"IM Fell English","Palatino Linotype","Book Antiqua",Georgia,serif;
+}
+[hidden]{display:none!important;}
+html,body{height:100%;margin:0;}
+body{background:var(--void);color:var(--bone);font-family:var(--body);font-size:16px;overflow:hidden;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));}
+#view{position:fixed;inset:0;width:100%;height:100%;display:block;image-rendering:pixelated;touch-action:none;outline:none;background:var(--void);}
+#hud{position:fixed;left:max(16px,env(safe-area-inset-left,0px));bottom:calc(16px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;gap:6px;pointer-events:none;text-shadow:0 1px 2px #000;}
+#hpbar{width:180px;height:10px;border:1px solid var(--rule);background:var(--plate);}
+#hpfill{height:100%;width:100%;background:var(--blood);}
+#depth{font-family:var(--display);letter-spacing:.06em;color:var(--dim);font-variant-numeric:tabular-nums;}
+#msg{position:fixed;left:0;right:0;top:22%;text-align:center;font-family:var(--display);font-size:clamp(18px,3.2vw,30px);letter-spacing:.08em;color:var(--bone);text-shadow:0 2px 6px #000;pointer-events:none;opacity:0;transition:opacity .8s;padding:0 16px;text-wrap:balance;}
+#fade{position:fixed;inset:0;background:var(--void);opacity:0;pointer-events:none;transition:opacity 1.2s;}
+#title{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;background:rgba(5,4,6,.78);text-align:center;
+  padding:16px max(16px,env(safe-area-inset-right,0px)) 16px max(16px,env(safe-area-inset-left,0px));}
+#title h1{font-family:var(--display);font-weight:400;font-size:clamp(34px,7vw,72px);letter-spacing:.12em;margin:0;color:var(--bone);text-wrap:balance;}
+#title p{margin:0;max-width:34em;line-height:1.5;color:var(--dim);}
+#title p.lead{color:var(--bone);font-style:italic;font-size:18px;}
+#begin{font-family:var(--display);font-size:20px;letter-spacing:.14em;color:var(--bone);background:transparent;border:1px solid var(--ember);padding:10px 28px;cursor:pointer;}
+#begin:hover,#begin:focus-visible{background:var(--ember);color:var(--void);outline:none;}
+#touch{position:fixed;right:max(16px,env(safe-area-inset-right,0px));bottom:calc(16px + env(safe-area-inset-bottom,0px));display:flex;gap:10px;}
+#touch button{font-family:var(--display);font-size:15px;color:var(--bone);background:var(--plate);border:1px solid var(--rule);padding:14px 16px;touch-action:none;}
+#err{position:fixed;left:16px;top:16px;color:var(--ember);white-space:pre-wrap;}
+</style>
+</head>
+<body>
+<canvas id="view" tabindex="0"></canvas>
+<div id="hud" hidden><div id="hpbar"><div id="hpfill"></div></div><div id="depth"></div></div>
+<div id="msg"></div>
+<div id="fade"></div>
+<div id="touch" hidden><button id="bStone" type="button">Stone</button><button id="bJump" type="button">Leap</button></div>
+<div id="title">
+  <h1>The Hanging Spire</h1>
+  <p class="lead">Three hundred metres beneath this door a light still burns upon the altar. No stair to it has a rail.</p>
+  <p>Walk with W A S D, look with the mouse, leap with Space, hasten with Shift. Press F to cast a glowing stone into the dark and learn how far it falls. On a touch screen, drag the left side to walk and the right side to look.</p>
+  <button id="begin" type="button">Begin the descent</button>
+</div>
+<div id="err"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babylonjs/8.20.0/babylon.js"></script>
+<script>
+(() => {
+"use strict";
+const $ = id => document.getElementById(id);
+window.addEventListener('error', e => { $('err').textContent = 'Error: ' + e.message; });
+const B = BABYLON, V3 = B.Vector3;
+const canvas = $('view');
+const engine = new B.Engine(canvas, false, { stencil: false, antialias: false });
+const scene = new B.Scene(engine);
+scene.clearColor = new B.Color4(0.012, 0.01, 0.016, 1);
+scene.fogMode = B.Scene.FOGMODE_EXP; scene.fogColor = new B.Color3(0.012, 0.01, 0.016); scene.fogDensity = 0.0034;
+scene.skipPointerMovePicking = true;
+
+/* ---------- seeded random ---------- */
+let seed = 1337; const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+
+/* ---------- geometry accumulation: boxes only, split into height chunks so each chunk gets its own lights ---------- */
+const CH = 24, Y0 = -12, YTOP = 540, R = 32;
+const nCh = Math.ceil((YTOP - Y0) / CH);
+const newAcc = () => ({ p: [], n: [], u: [], c: [], i: [] });
+const chunks = Array.from({ length: nCh }, newAcc), glow = newAcc();
+const colliders = [], buckets = new Map(), BK = 8;
+function emit(g, x0, y0, z0, x1, y1, z1, col, capB, capT) {
+  const lo = [x0, y0, z0], hi = [x1, y1, z1];
+  for (let a = 0; a < 3; a++) for (let s = -1; s <= 1; s += 2) {
+    if (a === 1 && ((s < 0 && !capB) || (s > 0 && !capT))) continue;
+    const ua = (a + 1) % 3, va = (a + 2) % 3, base = g.p.length / 3, k = s > 0 ? hi[a] : lo[a];
+    const q = [[lo[ua], lo[va]], [hi[ua], lo[va]], [hi[ua], hi[va]], [lo[ua], hi[va]]];
+    for (const [cu, cv] of q) {
+      const v = [0, 0, 0]; v[a] = k; v[ua] = cu; v[va] = cv;
+      g.p.push(v[0], v[1], v[2]);
+      g.n.push(a === 0 ? s : 0, a === 1 ? s : 0, a === 2 ? s : 0);
+      if (a === 0) g.u.push(v[2] / 4, v[1] / 4); else if (a === 2) g.u.push(v[0] / 4, v[1] / 4); else g.u.push(v[0] / 4, v[2] / 4);
+      const sh = a === 1 ? (s > 0 ? 1 : 0.55) : 0.82;
+      g.c.push(col[0] * sh, col[1] * sh, col[2] * sh, 1);
+    }
+    if (s > 0) g.i.push(base, base + 2, base + 1, base, base + 3, base + 2); else g.i.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
+}
+function box(x0, y0, z0, x1, y1, z1, col, solid = true) {
+  for (let k = Math.max(0, Math.floor((y0 - Y0) / CH)); k <= Math.min(nCh - 1, Math.floor((y1 - Y0 - 1e-6) / CH)); k++) {
+    const c0 = Y0 + k * CH, c1 = c0 + CH, a = Math.max(y0, c0), b = Math.min(y1, c1);
+    if (b > a) emit(chunks[k], x0, a, z0, x1, b, z1, col, a === y0, b === y1);
+  }
+  if (solid) {
+    const c = { x0, y0, z0, x1, y1, z1 }; colliders.push(c);
+    for (let b = Math.floor(y0 / BK); b <= Math.floor(y1 / BK); b++) { if (!buckets.has(b)) buckets.set(b, []); buckets.get(b).push(c); }
+  }
+}
+const glowBox = (x0, y0, z0, x1, y1, z1, col) => emit(glow, x0, y0, z0, x1, y1, z1, col, true, true);
+
+/* ---------- the level ---------- */
+const WALL = [0.5, 0.5, 0.58], PATH = [0.86, 0.8, 0.7], SPIRE = [0.62, 0.55, 0.6], IRON = [0.3, 0.28, 0.3], PAD = [0.95, 0.85, 0.7];
+const way = [], clear = [], torches = [], checkpoints = [];
+let P = { x: 5, y: 300, z: -30.8 }, D = { x: 1, z: 0 };
+function piece(len, w, th, col) {
+  const cx = P.x + D.x * len / 2, cz = P.z + D.z * len / 2;
+  const hx = Math.abs(D.x) * len / 2 + Math.abs(D.z) * w / 2, hz = Math.abs(D.z) * len / 2 + Math.abs(D.x) * w / 2;
+  box(cx - hx, P.y - th, cz - hz, cx + hx, P.y, cz + hz, col);
+  clear.push({ x0: cx - hx, y0: P.y + 0.05, z0: cz - hz, x1: cx + hx, y1: P.y + 3, z1: cz + hz });
+  P.x += D.x * len; P.z += D.z * len; way.push({ x: P.x, y: P.y, z: P.z });
+}
+const flat = (len, w = 2.4) => piece(len, w, 0.8, PATH);
+const stairs = (n, w = 2.4) => { for (let i = 0; i < n; i++) { P.y -= 0.25; piece(0.5, w, 1.0, PATH); } };
+const dist = t => D.x ? (t - P.x) * D.x : (t - P.z) * D.z;
+const flatTo = (t, w) => { const l = dist(t); if (l > 0.01) flat(l, w); };
+const stairsTo = (t, w) => { const l = dist(t), n = Math.floor(l / 0.5 + 1e-6); stairs(n, w); if (l - n * 0.5 > 0.01) flat(l - n * 0.5, w); };
+const gap = len => { way[way.length - 1].jump = true; P.x += D.x * len; P.z += D.z * len; };
+function brazier(x, y, z) {
+  box(x - 0.4, y, z - 0.4, x + 0.4, y + 1.0, z + 0.4, IRON);
+  glowBox(x - 0.3, y + 1.0, z - 0.3, x + 0.3, y + 1.12, z + 0.3, [1, 0.55, 0.15]);
+  torches.push({ x, y: y + 1.6, z });
+}
+function turn(nx, nz, w = 2.4, torch = false) {
+  const cx = P.x + D.x * w / 2, cz = P.z + D.z * w / 2, h = w / 2;
+  box(cx - h, P.y - 0.8, cz - h, cx + h, P.y, cz + h, PAD);
+  clear.push({ x0: cx - h, y0: P.y + 0.05, z0: cz - h, x1: cx + h, y1: P.y + 3, z1: cz + h });
+  if (torch) {
+    const out = Math.abs(cx) < 20 ? 1 : -1, sx = Math.sign(cx) * out, sz = Math.sign(cz) * out, e = 2.6;
+    box(Math.min(cx - sx * h, cx + sx * (h + e)), P.y - 0.8, Math.min(cz - sz * h, cz + sz * (h + e)), Math.max(cx - sx * h, cx + sx * (h + e)), P.y, Math.max(cz - sz * h, cz + sz * (h + e)), PAD);
+    brazier(cx + sx * (h + e - 0.8), P.y, cz + sz * (h + e - 0.8));
+    checkpoints.push({ x: cx, y: P.y, z: cz });
+  }
+  way.push({ x: cx, y: P.y, z: cz });
+  D = { x: nx, z: nz }; P.x = cx + D.x * h; P.z = cz + D.z * h; way.push({ x: P.x, y: P.y, z: P.z });
+}
+// start balcony
+box(-5, 299, -32, 5, 300, -26, PAD);
+clear.push({ x0: -5, y0: 300.05, z0: -32, x1: 5, y1: 303, z1: -26 });
+for (const sx of [-1, 1]) box(sx * 4.3 - 0.3, 300, -26.6, sx * 4.3 + 0.3, 306, -26, SPIRE);
+box(-5, 306, -26.7, 5, 306.9, -25.9, SPIRE, false);
+box(-1.6, 300, -32, 1.6, 304.2, -31.85, [0.08, 0.07, 0.09], false);
+box(-2.2, 300, -32, -1.6, 304.8, -31.6, SPIRE, false); box(1.6, 300, -32, 2.2, 304.8, -31.6, SPIRE, false); box(-2.2, 304.2, -32, 2.2, 304.8, -31.6, SPIRE, false);
+brazier(-4.2, 300, -30.6);
+// 1 south wall, east
+stairsTo(29.6); turn(0, 1, 2.4, true);
+// 2 east wall to its middle
+flatTo(-18); gap(1.8); flatTo(-8, 1.0); stairsTo(-1.2); turn(-1, 0);
+// 3 first bridge, to the spire
+flatTo(20, 1.4); gap(2.0); flatTo(9, 1.4); turn(0, 1, 2);
+// 4 around the spire, one and a half turns
+stairsTo(7, 2); turn(-1, 0, 2, true); stairsTo(-7, 2); turn(0, -1, 2); stairsTo(-7, 2); turn(1, 0, 2, true); stairsTo(7, 2); turn(0, 1, 2);
+stairsTo(7, 2); turn(-1, 0, 2); stairsTo(-7, 2); turn(0, -1, 2, true); stairsTo(1, 2); turn(-1, 0, 2);
+// second bridge, to the west wall
+flatTo(-15, 1.2); gap(2.2); flatTo(-22, 1.2); stairsTo(-27, 1.2); flatTo(-29.6, 1.2); turn(0, -1);
+// 5 west wall, south
+stairsTo(-29.6); turn(1, 0, 2.4, true);
+// 6 south wall with a resting landing
+flatTo(-20); gap(2.0); flatTo(-10, 1.0); flatTo(10);
+box(-6, P.y - 0.8, -29.6, 6, P.y, -25.4, PAD); brazier(0, P.y, -26.2); checkpoints.push({ x: 0, y: P.y, z: -28.5 });
+stairsTo(29.6); turn(0, 1, 2.4, true);
+// 7 east wall, broken stair
+stairsTo(-10); gap(1.6); flat(2); stairsTo(10); flat(3); gap(2.0); flat(2); stairsTo(29.6); turn(-1, 0, 2.4, true);
+// 8 north wall
+stairsTo(-29.6); turn(0, -1, 2.4, true);
+// 9 west wall, then the long bridge under the spire's point
+stairsTo(-14.8); turn(1, 0);
+flatTo(-12, 1.2); gap(2.2); flatTo(-2, 1.2); flatTo(6, 0.8); flatTo(14, 1.2); gap(1.8); flatTo(29.6, 1.2); turn(0, 1);
+// 10 the last windings
+stairsTo(29.6); turn(-1, 0, 2.4, true); stairsTo(-29.6); turn(0, -1, 2.4, true); stairsTo(-29.6); turn(1, 0, 2.4, true); stairsTo(29.6); turn(0, 1, 2.4, true);
+stairsTo(-10); turn(-1, 0);
+const finalY = P.y;
+while (P.y > 0.26 && P.x > -20) stairs(1, 4);
+way.push({ x: 0, y: 0, z: -4 });
+
+// shell
+box(-R - 4, Y0, -R - 4, -R, YTOP, R + 4, WALL); box(R, Y0, -R - 4, R + 4, YTOP, R + 4, WALL);
+box(-R, Y0, -R - 4, R, YTOP, -R, WALL); box(-R, Y0, R, R, YTOP, R + 4, WALL);
+box(-R, Y0, -R, R, 0, R, [0.4, 0.42, 0.5]);
+for (const t of [-24, -10, 10, 24]) {
+  box(t - 1.5, 0, -R, t + 1.5, YTOP, -R + 0.5, WALL); box(t - 1.5, 0, R - 0.5, t + 1.5, YTOP, R, WALL);
+  box(-R, 0, t - 1.5, -R + 0.5, YTOP, t + 1.5, WALL); box(R - 0.5, 0, t - 1.5, R, YTOP, t + 1.5, WALL);
+}
+for (let y = 22; y < YTOP; y += 48) {
+  box(-R, y, -R, R, y + 1.2, -R + 0.6, WALL); box(-R, y, R - 0.6, R, y + 1.2, R, WALL);
+  box(-R, y, -R, -R + 0.6, y + 1.2, R, WALL); box(R - 0.6, y, -R, R, y + 1.2, R, WALL);
+}
+// the spire, hung from chains
+box(-7, 150, -7, 7, 420, 7, SPIRE);
+box(-5, 144, -5, 5, 150, 5, SPIRE); box(-3, 139, -3, 3, 144, 3, SPIRE); box(-1.5, 134, -1.5, 1.5, 139, 1.5, SPIRE);
+box(-5, 420, -5, 5, 428, 5, SPIRE); box(-3, 428, -3, 3, 436, 3, SPIRE);
+for (const sx of [-1, 1]) for (const sz of [-1, 1]) box(sx * 6 - 0.3, 420, sz * 6 - 0.3, sx * 6 + 0.3, YTOP, sz * 6 + 0.3, IRON, false);
+const hits = (a, b) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0 && a.z0 < b.z1 && a.z1 > b.z0;
+function decor(x0, y0, z0, x1, y1, z1, col) { const b = { x0, y0, z0, x1, y1, z1 }; if (clear.some(c => hits(b, c))) return false; box(x0, y0, z0, x1, y1, z1, col); return true; }
+for (const y of [176, 214, 262, 372, 414, 470]) {
+  decor(7, y, -1.5, R, y + 3, 1.5, SPIRE); decor(-R, y, -1.5, -7, y + 3, 1.5, SPIRE);
+  decor(-1.5, y, 7, 1.5, y + 3, R, SPIRE); decor(-1.5, y, -R, 1.5, y + 3, -7, SPIRE);
+}
+for (const y of [60, 108, 330, 450, 500]) { decor(-R, y, 17, R, y + 2.5, 20, WALL); decor(-20, y + 9, -R, -17, y + 11.5, R, WALL); }
+// lit windows: on the spire and far up and down the walls, to measure the dark by
+for (let y = 156; y < 416; y += 9) for (let f = 0; f < 4; f++) for (const t of [-4.5, -1.5, 1.5, 4.5]) {
+  if (rnd() < 0.55) continue; const c = rnd() < 0.8 ? [0.9, 0.5, 0.15] : [0.3, 0.9, 0.8];
+  if (f === 0) glowBox(7, y, t - 0.25, 7.04, y + 1.3, t + 0.25, c); else if (f === 1) glowBox(-7.04, y, t - 0.25, -7, y + 1.3, t + 0.25, c);
+  else if (f === 2) glowBox(t - 0.25, y, 7, t + 0.25, y + 1.3, 7.04, c); else glowBox(t - 0.25, y, -7.04, t + 0.25, y + 1.3, -7, c);
+}
+for (let i = 0; i < 420; i++) {
+  const y = 4 + rnd() * 520, t = -29 + rnd() * 58, f = Math.floor(rnd() * 4), k = 0.25 + rnd() * 0.6, c = rnd() < 0.7 ? [0.9 * k, 0.45 * k, 0.12 * k] : [0.2 * k, 0.8 * k, 0.7 * k];
+  if (Math.abs(Math.abs(t) - 10) < 1.8 || Math.abs(Math.abs(t) - 24) < 1.8) continue;
+  if (f === 0) glowBox(R - 0.04, y, t - 0.3, R, y + 1.6, t + 0.3, c); else if (f === 1) glowBox(-R, y, t - 0.3, -R + 0.04, y + 1.6, t + 0.3, c);
+  else if (f === 2) glowBox(t - 0.3, y, R - 0.04, t + 0.3, y + 1.6, R, c); else glowBox(t - 0.3, y, -R, t + 0.3, y + 1.6, -R + 0.04, c);
+}
+glowBox(-22, YTOP - 1, 4, -6, YTOP - 0.5, 20, [0.55, 0.65, 0.9]);
+// the altar
+box(-5, 0, -5, 5, 0.25, 5, PAD); box(-3.5, 0.25, -3.5, 3.5, 0.5, 3.5, PAD); box(-0.8, 0.5, -0.8, 0.8, 1.5, 0.8, SPIRE);
+glowBox(-0.6, 1.5, -0.6, 0.6, 1.62, 0.6, [0.5, 1, 0.92]);
+for (let r = 9; r <= 27; r += 6) { const c = [0.05, 0.3, 0.28]; glowBox(-r, 0.01, -r, r, 0.03, -r + 0.25, c); glowBox(-r, 0.01, r - 0.25, r, 0.03, r, c); glowBox(-r, 0.01, -r, -r + 0.25, 0.03, r, c); glowBox(r - 0.25, 0.01, -r, r, 0.03, r, c); }
+
+/* ---------- materials and meshes ---------- */
+function stoneTexture() {
+  const t = new B.DynamicTexture('stone', 64, scene, true, B.Texture.NEAREST_SAMPLINGMODE), ctx = t.getContext(), img = ctx.createImageData(64, 64);
+  for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) {
+    const row = Math.floor(y / 16), bx = (x + (row % 2) * 16) % 32, mortar = (y % 16 === 0) || bx === 0;
+    const blk = ((row * 7 + Math.floor((x + (row % 2) * 16) / 32) * 13) % 5) * 9;
+    let v = mortar ? 70 : 150 + blk + (rnd() * 46 - 23); if (rnd() < 0.04) v -= 50;
+    const o = (y * 64 + x) * 4; img.data[o] = v; img.data[o + 1] = v * 0.97; img.data[o + 2] = v * 0.93; img.data[o + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0); t.update(); t.wrapU = t.wrapV = B.Texture.WRAP_ADDRESSMODE; return t;
+}
+function dotTexture() {
+  const t = new B.DynamicTexture('dot', 64, scene, false), ctx = t.getContext(), g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+  g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.25, 'rgba(255,255,255,.55)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.clearRect(0, 0, 64, 64); ctx.fillStyle = g; ctx.fillRect(0, 0, 64, 64); t.update(); t.hasAlpha = true; return t;
+}
+const stone = new B.StandardMaterial('stone', scene);
+stone.diffuseTexture = stoneTexture(); stone.specularColor = B.Color3.Black(); stone.maxSimultaneousLights = 8;
+const glowMat = new B.StandardMaterial('glow', scene);
+glowMat.disableLighting = true; glowMat.emissiveColor = B.Color3.White(); glowMat.diffuseColor = B.Color3.Black(); glowMat.fogEnabled = false;
+function build(name, g, mat) {
+  const m = new B.Mesh(name, scene), vd = new B.VertexData();
+  vd.positions = g.p; vd.normals = g.n; vd.uvs = g.u; vd.colors = g.c; vd.indices = g.i; vd.applyToMesh(m);
+  m.material = mat; m.isPickable = false; m.freezeWorldMatrix(); return m;
+}
+const chunkMeshes = chunks.map((g, k) => { const m = build('chunk' + k, g, stone); m.receiveShadows = true; m.midY = Y0 + k * CH + CH / 2; return m; });
+build('glow', glow, glowMat);
+const dot = dotTexture();
+function haloMat(r, g, b) {
+  const m = new B.StandardMaterial('halo', scene); m.disableLighting = true; m.emissiveColor = new B.Color3(r, g, b); m.diffuseColor = B.Color3.Black();
+  m.opacityTexture = dot; m.alphaMode = B.Engine.ALPHA_ADD; m.fogEnabled = false; m.backFaceCulling = false; m.disableDepthWrite = true; return m;
+}
+const haloEmber = haloMat(1, 0.5, 0.15), haloWyrd = haloMat(0.3, 0.95, 0.85);
+function halo(size, mat, parent, x, y, z) {
+  const p = B.MeshBuilder.CreatePlane('halo', { size }, scene); p.material = mat; p.billboardMode = B.Mesh.BILLBOARDMODE_ALL; p.isPickable = false;
+  if (parent) p.parent = parent; p.position.set(x, y, z); return p;
+}
+
+/* ---------- lights ---------- */
+const hemi = new B.HemisphericLight('hemi', new V3(0, 1, 0), scene);
+hemi.intensity = 0.12; hemi.diffuse = new B.Color3(0.5, 0.55, 0.8); hemi.groundColor = new B.Color3(0.1, 0.25, 0.25); hemi.specular = B.Color3.Black();
+const lantern = new B.PointLight('lantern', new V3(0, 300, 0), scene);
+lantern.diffuse = new B.Color3(1, 0.85, 0.65); lantern.intensity = 0.6; lantern.range = 14; lantern.specular = B.Color3.Black();
+const perChunk = chunkMeshes.map(() => 0);
+const torchLights = [];
+for (const t of torches) {
+  halo(3.2, haloEmber, null, t.x, t.y - 0.3, t.z);
+  const near = chunkMeshes.map((m, k) => k).filter(k => Math.abs(chunkMeshes[k].midY - t.y) < CH / 2 + 26 && perChunk[k] < 4);
+  if (!near.length) continue;
+  const l = new B.PointLight('torch', new V3(t.x, t.y, t.z), scene);
+  l.diffuse = new B.Color3(1, 0.6, 0.26); l.specular = B.Color3.Black(); l.range = 34; l.intensity = 1.5; l.phase = rnd() * 9;
+  near.forEach(k => { perChunk[k]++; l.includedOnlyMeshes.push(chunkMeshes[k]); }); torchLights.push(l);
+  const ps = new B.ParticleSystem('embers', 60, scene); ps.particleTexture = dot; ps.emitter = new V3(t.x, t.y - 0.5, t.z);
+  ps.minEmitBox = new V3(-0.25, 0, -0.25); ps.maxEmitBox = new V3(0.25, 0, 0.25); ps.blendMode = B.ParticleSystem.BLENDMODE_ADD;
+  ps.color1 = new B.Color4(1, 0.6, 0.15, 1); ps.color2 = new B.Color4(1, 0.3, 0.05, 1); ps.colorDead = new B.Color4(0.3, 0, 0, 0);
+  ps.minSize = 0.06; ps.maxSize = 0.22; ps.minLifeTime = 0.8; ps.maxLifeTime = 2.6; ps.emitRate = 22;
+  ps.direction1 = new V3(-0.4, 1.2, -0.4); ps.direction2 = new V3(0.4, 3, 0.4); ps.minEmitPower = 0.5; ps.maxEmitPower = 1.3; ps.gravity = new V3(0, 0.6, 0); ps.start();
+}
+const iron = new B.StandardMaterial('iron', scene); iron.diffuseColor = new B.Color3(0.25, 0.22, 0.22); iron.specularColor = B.Color3.Black();
+const censers = [];
+function censer(px, py, pz, L, axis, amp, phase) {
+  const pivot = new B.TransformNode('pivot', scene); pivot.position.set(px, py, pz);
+  const chain = B.MeshBuilder.CreateBox('chain', { width: 0.3, depth: 0.3, height: L - 2 }, scene); chain.parent = pivot; chain.position.y = -(L - 2) / 2; chain.material = iron;
+  const bob = new B.TransformNode('bob', scene); bob.parent = pivot; bob.position.y = -L;
+  const cage = [];
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) { const b = B.MeshBuilder.CreateBox('bar', { width: 0.3, depth: 0.3, height: 3.4 }, scene); b.parent = bob; b.position.set(sx * 1.5, 0, sz * 1.5); b.material = iron; cage.push(b); }
+  for (const sy of [-1, 1]) { const b = B.MeshBuilder.CreateBox('cap', { width: 3.6, depth: 3.6, height: 0.35 }, scene); b.parent = bob; b.position.y = sy * 1.85; b.material = iron; cage.push(b); }
+  const core = B.MeshBuilder.CreateBox('core', { size: 0.9 }, scene); core.parent = bob; core.material = glowMat;
+  halo(9, haloEmber, bob, 0, 0, 0);
+  const l = new B.PointLight('censer', V3.Zero(), scene); l.parent = bob; l.diffuse = new B.Color3(1, 0.58, 0.24); l.specular = B.Color3.Black();
+  l.range = 125; l.intensity = 2.6; l.shadowMinZ = 0.6; l.shadowMaxZ = 130;
+  const lit = chunkMeshes.filter(m => Math.abs(m.midY - (py - L)) < CH / 2 + 118);
+  l.includedOnlyMeshes.push(...lit, ...cage);
+  const sg = new B.ShadowGenerator(1024, l); sg.bias = 0.004; sg.usePoissonSampling = true; sg.setDarkness(0.05);
+  sg.getShadowMap().renderList.push(...lit, ...cage);
+  const ps = new B.ParticleSystem('smoke', 220, scene); ps.particleTexture = dot; ps.emitter = core; ps.blendMode = B.ParticleSystem.BLENDMODE_ADD;
+  ps.minEmitBox = new V3(-0.8, -0.8, -0.8); ps.maxEmitBox = new V3(0.8, 0.8, 0.8);
+  ps.color1 = new B.Color4(1, 0.65, 0.2, 1); ps.color2 = new B.Color4(1, 0.35, 0.08, 1); ps.colorDead = new B.Color4(0.2, 0, 0, 0);
+  ps.minSize = 0.2; ps.maxSize = 0.7; ps.minLifeTime = 2; ps.maxLifeTime = 6; ps.emitRate = 40;
+  ps.direction1 = new V3(-0.5, -0.5, -0.5); ps.direction2 = new V3(0.5, 0.8, 0.5); ps.minEmitPower = 0.2; ps.maxEmitPower = 0.8; ps.gravity = new V3(0, -0.3, 0); ps.start();
+  censers.push({ pivot, axis, amp, phase, w: Math.sqrt(9.8 / L) });
+}
+censer(0, 134, 0, 44, 'x', 0.5, 0);
+censer(0, 372, -19, 46, 'z', 0.45, 1.3);
+halo(26, haloWyrd, null, 0, 6, 0); halo(60, haloWyrd, null, 0, 14, 0);
+const altarLight = new B.PointLight('altar', new V3(0, 5, 0), scene); altarLight.diffuse = new B.Color3(0.3, 0.95, 0.85); altarLight.specular = B.Color3.Black(); altarLight.range = 70; altarLight.intensity = 1.6;
+altarLight.includedOnlyMeshes.push(...chunkMeshes.filter(m => m.midY < 70));
+
+/* ---------- particles that fill the shaft ---------- */
+const moteAt = new V3(0, 300, 0);
+function motes(n, hy, s0, s1, life, rate, a) {
+  const ps = new B.ParticleSystem('motes', n, scene); ps.particleTexture = dot; ps.emitter = moteAt; ps.blendMode = B.ParticleSystem.BLENDMODE_ADD;
+  ps.minEmitBox = new V3(-R, -hy, -R); ps.maxEmitBox = new V3(R, hy, R);
+  ps.color1 = new B.Color4(1, 0.75, 0.3, a); ps.color2 = new B.Color4(0.35, 1, 0.85, a); ps.colorDead = new B.Color4(0, 0, 0, 0);
+  ps.minSize = s0; ps.maxSize = s1; ps.minLifeTime = life; ps.maxLifeTime = life * 2; ps.emitRate = rate;
+  ps.direction1 = new V3(-0.3, -1, -0.3); ps.direction2 = new V3(0.3, -0.2, 0.3); ps.minEmitPower = 0.2; ps.maxEmitPower = 0.9; ps.gravity = new V3(0, -0.03, 0);
+  ps.preWarmCycles = 240; ps.preWarmStepOffset = 4; ps.start(); return ps;
+}
+motes(2600, 45, 0.06, 0.3, 7, 240, 1);
+motes(900, 230, 0.7, 1.9, 14, 45, 0.5);
+const rise = new B.ParticleSystem('rise', 700, scene); rise.particleTexture = dot; rise.emitter = new V3(0, 1.6, 0); rise.blendMode = B.ParticleSystem.BLENDMODE_ADD;
+rise.minEmitBox = new V3(-1.2, 0, -1.2); rise.maxEmitBox = new V3(1.2, 0, 1.2);
+rise.color1 = new B.Color4(0.4, 1, 0.9, 1); rise.color2 = new B.Color4(0.7, 1, 0.6, 1); rise.colorDead = new B.Color4(0, 0.1, 0.2, 0);
+rise.minSize = 0.3; rise.maxSize = 1.6; rise.minLifeTime = 6; rise.maxLifeTime = 14; rise.emitRate = 60;
+rise.direction1 = new V3(-0.25, 1, -0.25); rise.direction2 = new V3(0.25, 1, 0.25); rise.minEmitPower = 2; rise.maxEmitPower = 5; rise.preWarmCycles = 200; rise.preWarmStepOffset = 4; rise.start();
+
+/* ---------- camera and the PS1 pass ---------- */
+const cam = new B.FreeCamera('cam', new V3(0, 301.6, -29), scene);
+cam.inputs.clear(); cam.minZ = 0.08; cam.maxZ = 900; cam.fov = 1.2;
+B.Effect.ShadersStore.ps1FragmentShader = `precision highp float; varying vec2 vUV; uniform sampler2D textureSampler;
+float b2(vec2 a){a=floor(a);return fract(a.x/2.+a.y*a.y*.75);} float b4(vec2 a){return b2(.5*a)*.25+b2(a);}
+void main(){vec3 c=texture2D(textureSampler,vUV).rgb; vec2 d=vUV-.5; c*=1.-dot(d,d)*.9; c=pow(c,vec3(.88));
+c+=(b4(gl_FragCoord.xy)-.5)/31.; gl_FragColor=vec4(floor(c*31.+.5)/31.,1.);}`;
+let ps1 = true, post = null;
+function applyLook() {
+  engine.setHardwareScalingLevel(ps1 ? Math.max(1, Math.round(window.innerHeight / 340)) : 1);
+  if (ps1 && !post) post = new B.PostProcess('ps1', 'ps1', [], null, 1, cam, B.Texture.NEAREST_SAMPLINGMODE, engine);
+  if (!ps1 && post) { post.dispose(cam); post = null; }
+  engine.resize();
+}
+applyLook(); window.addEventListener('resize', applyLook);
+
+/* ---------- the walker ---------- */
+const HW = 0.3, H = 1.75, STEP = 0.35;
+const S = { x: 0, y: 300, z: -29, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0.25, grounded: true, peak: 300, hp: 100, dead: false, deadT: 0, won: false, cp: { x: 0, y: 300, z: -29 }, stride: 0, started: false };
+function hit(x, y, z) {
+  for (let b = Math.floor(y / BK); b <= Math.floor((y + H) / BK); b++) { const L = buckets.get(b); if (!L) continue;
+    for (const c of L) if (x + HW > c.x0 && x - HW < c.x1 && z + HW > c.z0 && z - HW < c.z1 && y + H > c.y0 && y < c.y1) return c; }
+  return null;
+}
+function groundBelow(x, y, z, d) {
+  let g = null;
+  for (let b = Math.floor((y - d - 0.1) / BK); b <= Math.floor((y + 0.1) / BK); b++) { const L = buckets.get(b); if (!L) continue;
+    for (const c of L) if (x + HW > c.x0 && x - HW < c.x1 && z + HW > c.z0 && z - HW < c.z1 && c.y1 <= y + 0.011 && c.y1 >= y - d && (g === null || c.y1 > g)) g = c.y1; }
+  return g;
+}
+const events = [];
+function update(dt, inp) {
+  if (S.dead) return;
+  const sp = inp.sprint ? 8.5 : 5, fx = Math.sin(S.yaw), fz = Math.cos(S.yaw);
+  const tx = (fx * inp.mz + fz * inp.mx) * sp, tz = (fz * inp.mz - fx * inp.mx) * sp, k = Math.min(1, dt * (S.grounded ? 12 : 2));
+  S.vx += (tx - S.vx) * k; S.vz += (tz - S.vz) * k;
+  if (S.grounded && inp.jump) { S.vy = 7.5; S.grounded = false; S.peak = S.y; }
+  if (!S.grounded) S.vy = Math.max(-62, S.vy - 24 * dt);
+  const n = Math.max(1, Math.ceil(Math.max(Math.abs(S.vx), Math.abs(S.vy), Math.abs(S.vz)) * dt / 0.18)), h = dt / n;
+  for (let i = 0; i < n; i++) {
+    let stepped = false;
+    for (const ax of ['x', 'z']) {
+      const d = (ax === 'x' ? S.vx : S.vz) * h; if (!d) continue;
+      const nx = S.x + (ax === 'x' ? d : 0), nz = S.z + (ax === 'z' ? d : 0);
+      if (!hit(nx, S.y, nz)) { S.x = nx; S.z = nz; }
+      else if (S.grounded && !hit(nx, S.y + STEP, nz) && !hit(S.x, S.y + STEP, S.z)) { S.x = nx; S.z = nz; S.y += STEP; stepped = true; }
+      else if (ax === 'x') S.vx = 0; else S.vz = 0;
+    }
+    if (S.grounded) {
+      const g = groundBelow(S.x, S.y, S.z, stepped ? STEP + 0.4 : 0.4);
+      if (g !== null) { S.y = g; S.vy = 0; } else { S.grounded = false; S.peak = S.y; S.vy = 0; }
+    } else {
+      const ny = S.y + S.vy * h;
+      if (!hit(S.x, ny, S.z)) { S.y = ny; if (S.y > S.peak) S.peak = S.y; }
+      else if (S.vy < 0) {
+        const g = groundBelow(S.x, S.y, S.z, -S.vy * h + 0.02); if (g !== null) S.y = g;
+        const drop = S.peak - S.y, sp0 = -S.vy; S.vy = 0; S.grounded = true;
+        events.push({ type: 'land', drop, sp: sp0 });
+        if (drop > 4.5) { S.hp -= (drop - 4.5) * 9; if (S.hp <= 0) { S.hp = 0; S.dead = true; S.deadT = 0; events.push({ type: 'dead' }); return; } }
+      } else S.vy = 0;
+    }
+  }
+  if (S.grounded) { S.stride += Math.hypot(S.vx, S.vz) * dt; if (S.stride > 2.3) { S.stride = 0; events.push({ type: 'step' }); } }
+}
+// a tireless walker that follows the built path; proves the descent can be made on foot
+window.__sim = function (maxT = 1500) {
+  Object.assign(S, { x: 0, y: 300, z: -29, vx: 0, vy: 0, vz: 0, grounded: true, hp: 100, dead: false, peak: 300 });
+  let wi = 0, t = 0, jump = false, minHp = 100, lastProg = 0;
+  while (t < maxT) {
+    const w = way[wi], dx = w.x - S.x, dz = w.z - S.z;
+    if (Math.hypot(dx, dz) < 0.3) { if (w.jump) jump = true; wi++; lastProg = t; if (wi >= way.length) return { ok: true, seconds: Math.round(t), minHp, finalY, endY: S.y, waypoints: way.length }; continue; }
+    S.yaw = Math.atan2(dx, dz); update(1 / 60, { mx: 0, mz: 1, jump, sprint: false }); jump = false; t += 1 / 60; minHp = Math.min(minHp, S.hp);
+    if (S.dead || t - lastProg > 20) return { ok: false, dead: S.dead, wi, at: [S.x, S.y, S.z], target: w, t };
+  }
+  return { ok: false, timeout: true, wi };
+};
+window.__tp = (x, y, z, yaw, pitch) => { Object.assign(S, { x, y, z, yaw, pitch, vx: 0, vy: 0, vz: 0, grounded: false, peak: y, dead: false, hp: 100 }); };
+window.__S = S; window.__info = { torches: torches.length, lights: torchLights.length, colliders: colliders.length, finalY, way: way.length };
+
+/* ---------- sound ---------- */
+let AC = null, master, windGain, noiseBuf;
+function initAudio() {
+  try {
+    AC = new (window.AudioContext || window.webkitAudioContext)(); master = AC.createGain(); master.gain.value = 0.9; master.connect(AC.destination);
+    const echo = AC.createDelay(1); echo.delayTime.value = 0.37; const fb = AC.createGain(); fb.gain.value = 0.5; echo.connect(fb); fb.connect(echo); echo.connect(master); master.echo = echo;
+    noiseBuf = AC.createBuffer(1, AC.sampleRate * 2, AC.sampleRate); const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    const wind = AC.createBufferSource(); wind.buffer = noiseBuf; wind.loop = true; const bp = AC.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 260; bp.Q.value = 0.5;
+    windGain = AC.createGain(); windGain.gain.value = 0.05; wind.connect(bp); bp.connect(windGain); windGain.connect(master); wind.start(); master.bp = bp;
+    for (const f of [55, 55.6, 82.2]) { const o = AC.createOscillator(); o.type = 'sawtooth'; o.frequency.value = f; const lp = AC.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 110; const g = AC.createGain(); g.gain.value = 0.035; o.connect(lp); lp.connect(g); g.connect(master); o.start(); }
+  } catch (e) { AC = null; }
+}
+function thud(vol, freq, dur, delay = 0) {
+  if (!AC) return; const t = AC.currentTime + delay, s = AC.createBufferSource(); s.buffer = noiseBuf; s.loop = true;
+  const lp = AC.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = freq; const g = AC.createGain();
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(Math.max(0.0002, vol), t + 0.008); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  s.connect(lp); lp.connect(g); g.connect(master); g.connect(master.echo); s.start(t, Math.random()); s.stop(t + dur + 0.05);
+}
+
+/* ---------- thrown stones ---------- */
+const stones = [];
+function throwStone() {
+  if (!S.started || S.dead) return;
+  const m = B.MeshBuilder.CreateBox('stone', { size: 0.16 }, scene); m.material = glowMat; halo(1.6, haloWyrd, m, 0, 0, 0);
+  const cp = Math.cos(S.pitch), d = new V3(Math.sin(S.yaw) * cp, -Math.sin(S.pitch), Math.cos(S.yaw) * cp);
+  m.position.set(S.x + d.x * 0.6, S.y + 1.5 + d.y * 0.6, S.z + d.z * 0.6);
+  stones.push({ m, v: d.scale(7).add(new V3(S.vx, 2, S.vz)), live: true });
+  if (stones.length > 14) { const o = stones.shift(); o.m.dispose(false, false); }
+}
+function inSolid(x, y, z) { const L = buckets.get(Math.floor(y / BK)); if (!L) return false; for (const c of L) if (x > c.x0 && x < c.x1 && z > c.z0 && z < c.z1 && y > c.y0 && y < c.y1) return true; return false; }
+function updateStones(dt) {
+  for (const s of stones) { if (!s.live) continue; s.v.y = Math.max(-70, s.v.y - 24 * dt);
+    const n = Math.ceil(s.v.length() * dt / 0.15) || 1;
+    for (let i = 0; i < n; i++) { const p = s.m.position, nx = p.x + s.v.x * dt / n, ny = p.y + s.v.y * dt / n, nz = p.z + s.v.z * dt / n;
+      if (inSolid(nx, ny, nz)) { s.live = false; const d = Math.hypot(p.x - S.x, p.y - S.y - 1.6, p.z - S.z); thud(0.9 / (1 + d / 25), 1800, 0.25, d / 343); break; }
+      p.set(nx, ny, nz); } }
+}
+
+/* ---------- input ---------- */
+const keys = {}; let touchMove = { x: 0, z: 0 }, wantJump = false;
+window.addEventListener('keydown', e => { keys[e.code] = true; if (e.code === 'Space') { wantJump = true; e.preventDefault(); } if (e.code === 'KeyF') throwStone(); if (e.code === 'KeyP') { ps1 = !ps1; applyLook(); } });
+window.addEventListener('keyup', e => { keys[e.code] = false; });
+const look = (dx, dy, k) => { S.yaw += dx * k; S.pitch = Math.max(-1.5, Math.min(1.5, S.pitch + dy * k)); };
+const ptrs = new Map();
+canvas.addEventListener('pointerdown', e => {
+  if (e.pointerType === 'touch') { $('touch').hidden = false; ptrs.set(e.pointerId, { x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, move: e.clientX < window.innerWidth / 2 }); }
+  else { ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY, mouse: true }); try { const r = canvas.requestPointerLock && canvas.requestPointerLock(); if (r && r.catch) r.catch(() => {}); } catch (_) {} }
+  try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+});
+canvas.addEventListener('pointermove', e => {
+  if (document.pointerLockElement === canvas) { look(e.movementX, e.movementY, 0.0024); return; }
+  const p = ptrs.get(e.pointerId); if (!p) return;
+  if (p.move) { touchMove.x = Math.max(-1, Math.min(1, (e.clientX - p.x0) / 50)); touchMove.z = Math.max(-1, Math.min(1, -(e.clientY - p.y0) / 50)); }
+  else look(e.clientX - p.x, e.clientY - p.y, p.mouse ? 0.004 : 0.006);
+  p.x = e.clientX; p.y = e.clientY;
+});
+const up = e => { const p = ptrs.get(e.pointerId); if (p && p.move) touchMove = { x: 0, z: 0 }; ptrs.delete(e.pointerId); };
+canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up);
+$('bJump').addEventListener('pointerdown', () => { wantJump = true; }); $('bStone').addEventListener('pointerdown', throwStone);
+function input() {
+  let mx = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0) + touchMove.x, mz = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0) + touchMove.z;
+  const l = Math.hypot(mx, mz); if (l > 1) { mx /= l; mz /= l; }
+  const j = wantJump; wantJump = false;
+  return { mx, mz, jump: j, sprint: !!(keys.ShiftLeft || keys.ShiftRight) || Math.hypot(touchMove.x, touchMove.z) > 0.95 };
+}
+
+/* ---------- words on the screen ---------- */
+let msgT = 0;
+function say(t, secs = 4) { $('msg').textContent = t; $('msg').style.opacity = 1; msgT = secs; }
+const seen = new Set();
+function begin() {
+  if (S.started) return; S.started = true; $('title').hidden = true; $('hud').hidden = false; initAudio(); canvas.focus();
+  say('The door seals behind you. The only way is down.', 5);
+}
+$('begin').addEventListener('click', begin); window.__begin = begin;
+
+/* ---------- the frame ---------- */
+let time = 0, bob = 0, tick = 0;
+engine.runRenderLoop(() => {
+  const dt = Math.min(engine.getDeltaTime() / 1000, 0.05); time += dt;
+  if (keys.ArrowLeft) S.yaw -= dt * 1.8; if (keys.ArrowRight) S.yaw += dt * 1.8;
+  if (S.started) {
+    update(dt, input()); updateStones(dt);
+    for (const e of events.splice(0)) {
+      if (e.type === 'step') thud(0.12, 500, 0.09);
+      if (e.type === 'land' && e.drop > 0.6) thud(Math.min(1, 0.15 + e.drop / 12), 300, 0.3);
+      if (e.type === 'dead') { $('fade').style.opacity = 1; say('The dark receives you.', 3); thud(1, 160, 0.9); }
+    }
+    if (S.dead) { S.deadT += dt; if (S.deadT > 2.8) { Object.assign(S, { x: S.cp.x, y: S.cp.y, z: S.cp.z, vx: 0, vy: 0, vz: 0, hp: 100, dead: false, grounded: true, peak: S.cp.y }); $('fade').style.opacity = 0; say('You wake beside the last fire you passed.', 4); } }
+    if (S.grounded && S.hp < 100) S.hp = Math.min(100, S.hp + dt * 2);
+    if (++tick % 12 === 0) {
+      for (const c of checkpoints) if (Math.abs(c.y - S.y) < 2 && Math.hypot(c.x - S.x, c.z - S.z) < 4 && S.cp !== c) { S.cp = c; if (!seen.has(c)) { seen.add(c); say('A brazier still burns here. You will not fall farther back than this.', 4); } }
+      if (!S.won && S.y < 3 && Math.hypot(S.x, S.z) < 6) { S.won = true; say('You stand before the altar at the bottom of the world. Its light has waited a long age for a witness.', 12); }
+      $('hpfill').style.width = S.hp + '%'; $('depth').textContent = 'Above the altar  ' + Math.max(0, Math.round(S.y)) + ' m';
+    }
+    if (msgT > 0) { msgT -= dt; if (msgT <= 0) $('msg').style.opacity = 0; }
+    if (AC) { const f = Math.min(1, Math.max(0, -S.vy) / 50); windGain.gain.value = 0.05 + f * 0.6; master.bp.frequency.value = 260 + f * 900; }
+  }
+  const hs = S.grounded ? Math.hypot(S.vx, S.vz) : 0; bob += hs * dt * 1.5;
+  cam.position.set(S.x, S.y + 1.62 + Math.sin(bob * 2) * 0.04 * Math.min(1, hs / 4), S.z);
+  cam.rotation.set(S.pitch, S.yaw, 0); cam.fov = 1.2 + Math.min(0.45, Math.max(0, -S.vy) * 0.008);
+  lantern.position.set(S.x, S.y + 1.9, S.z); moteAt.y = S.y;
+  for (const l of torchLights) l.intensity = 1.5 * (0.82 + 0.12 * Math.sin(time * 9 + l.phase) + 0.06 * Math.sin(time * 23 + l.phase * 3));
+  for (const c of censers) c.pivot.rotation[c.axis] = c.amp * Math.sin(time * c.w + c.phase);
+  scene.render();
+});
+})();
+</script>
+</body>
+</html>
